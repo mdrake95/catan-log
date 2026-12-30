@@ -1,0 +1,399 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Catan Roll Log</title>
+<meta name="claude:search" content="A phone-friendly Catan dice tracker. Tap hex number tiles to log each two-dice roll, watch a histogram, save games with scores, and compare player records.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eaf2f3;--card:#fff;--ink:#132f3a;--sea:#14627d;--on:#fff;--line:#bdd3d8;--brick:#b3372b;--tile:#f2c14e;--tileink:#2a1c05;--red:#9e1b12;--rob:#33404a;--robink:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0c1d25;--card:#16303b;--ink:#e7f1f2;--sea:#63bdd9;--on:#06222c;--line:#31505c;--brick:#f07464}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0c1d25;--card:#16303b;--ink:#e7f1f2;--sea:#63bdd9;--on:#06222c;--line:#31505c;--brick:#f07464}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+*{box-sizing:inherit}
+body{margin:0 auto;max-width:30rem;padding:12px;background:var(--bg);color:var(--ink);font:17px/1.4 "Alegreya Sans",system-ui,sans-serif}
+textarea{width:100%;height:5rem}
+#msg{position:sticky;top:env(safe-area-inset-top,0px);background:var(--bg);z-index:2}
+nav button{padding:8px 2px}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;max-width:100%}
+button:disabled{opacity:.4}
+nav,.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+nav button{flex:1;font-weight:700}
+.on,.main{background:var(--sea);color:var(--on)}
+.main,.wide{width:100%;margin:6px 0;font-weight:800}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0}
+input[type=number]{width:6rem}
+.now{font-size:1.5rem;margin:6px 0}
+.note{font-size:.9rem;opacity:.8;margin:4px 0}
+#msg{color:var(--brick);font-weight:700}
+.pad{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;margin:8px 0}
+.hex{aspect-ratio:1/1.1;border:0;border-radius:0;padding:0;background:var(--tile);color:var(--tileink);font-size:1.35rem;font-weight:800;line-height:1;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);touch-action:manipulation}
+.hex small{display:block;font-size:.55rem}
+.hex:active{filter:brightness(.8)}
+.token{display:inline-block;width:2.3rem;line-height:2.3rem;border-radius:50%;text-align:center;font-weight:800;background:var(--tile);color:var(--tileink)}
+.n6,.n8{color:var(--red)}.n7{background:var(--rob);color:var(--robink)}
+.hist{display:flex;gap:3px;margin-top:12px;text-align:center}
+.col{flex:1}
+.track{height:230px;position:relative;border-bottom:2px solid var(--ink)}
+.track i{position:absolute;bottom:0;left:0;right:0;background:var(--sea)}
+.seven i{background:var(--brick)}
+.row input.nm{flex:1;min-width:0}
+.step{display:flex;justify-content:flex-end;align-items:center;gap:8px}
+.step button{width:3rem}
+.step b{width:2rem;text-align:center;font-size:1.4rem}
+.has b{color:var(--sea)}
+.pad[hidden]{display:none}
+.panel{background:var(--card);border:2px solid var(--brick);border-radius:8px;padding:2px 10px;margin:8px 0}
+.panel .step{margin:6px 0}
+.panel .step span{flex:1}
+.track u{position:absolute;left:-1px;right:-1px;border-top:2px dashed var(--ink)}
+details{background:var(--card);border-radius:8px;padding:8px 10px;margin:8px 0}
+summary{font-weight:700;cursor:pointer}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--card)}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+</style>
+<nav><button data-a="tab" data-v="play">Play</button><button data-a="tab" data-v="progress">Progress</button><button data-a="tab" data-v="history">History</button><button data-a="tab" data-v="stats">Stats</button><button data-a="tab" data-v="share">Share</button></nav>
+<div id="msg" role="status"></div>
+<main id="app"></main>
+<script>
+const DEF=[["Base",10],["Seafarers",14],["Cities & Knights",13,1],["Seafarers + Cities & Knights",15,1],["Traders & Barbarians",12],["Explorers & Pirates",15]].map(([n,t,k])=>({n,t,ck:!!k}));
+const NUMS=[2,3,4,5,6,7,8,9,10,11,12],EV=["Ship","Yellow gate","Blue gate","Green gate"];
+let S={players:[],versions:DEF,cur:null},G={},db=null,dl=null,ready=false,lock=null;
+const U={tab:"play",sel:[],v:"Base",open:{},f:"",pct:false};
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const say=t=>{$("#msg").textContent=t;return false};
+const ways=n=>6-Math.abs(n-7),cur=()=>G[S.cur];
+const opt=(v,s)=>`<option value="${esc(v)}"${v===s?" selected":""}>${esc(v)}</option>`;
+const chip=(a,v,t,on)=>`<button class="chip${on?" on":""}" data-a="${a}" data-v="${esc(v)}">${esc(t)}</button>`;
+const openIf=id=>`id="${id}"${U.open[id]?" open":""}`;
+const tbl=(h,R)=>`<div class="scroll"><table><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr>${R.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</table></div>`;
+
+const queue={};
+function save(id){
+  const data=id==="settings"?S:G[id];
+  if(!db){try{localStorage.setItem("catan",JSON.stringify({S,G}))}catch(e){say("Storage is blocked, so nothing is being saved.")}return}
+  queue[id]=(queue[id]||Promise.resolve()).then(()=>{const r=db.doc("catan/"+id);return data?r.set(data):r.delete()}).catch(()=>say("Last change not saved. Check your connection."));
+}
+async function wake(){
+  if(cur()&&!document.hidden){try{lock=await navigator.wakeLock.request("screen")}catch(e){lock=null}}
+  note();
+}
+function note(){const a=$("#awake");if(a)a.textContent=lock&&!lock.released?"Your screen will stay on while you play.":"If your screen dims, raise the screen timeout in your phone’s settings."}
+
+function luck(g,p){
+  let hit=0,exp=0;
+  g.nums.filter(x=>x.p===p).forEach(x=>{hit+=g.rolls.slice(x.at).filter(r=>r.s===x.n).length;exp+=Math.max(0,g.rolls.length-x.at)*ways(x.n)/36});
+  return{hit,exp};
+}
+function hist(rolls){
+  const c=NUMS.map(n=>rolls.filter(r=>r.s===n).length),e=NUMS.map(n=>rolls.length*ways(n)/36),m=Math.max(1,...c,...e);
+  return `<div class="hist">${NUMS.map((n,i)=>`<div class="col${n===7?" seven":""}"><b>${c[i]}</b><div class="track"><i style="height:${c[i]/m*100}%"></i><u style="bottom:${e[i]/m*100}%"></u></div>${n}</div>`).join("")}</div>`;
+}
+function setup(){
+  if(U.confirm)return `<h2>Check the order</h2><p>${esc(U.v)}. The top player rolls first.</p>
+  ${U.sel.map((p,i)=>`<div class="row">${i+1}.<input class="nm" data-i="${i}" value="${esc(p)}" aria-label="Player ${i+1} name"><button data-a="up" data-v="${i}" aria-label="Move up"${i?"":" disabled"}>↑</button><button data-a="down" data-v="${i}" aria-label="Move down"${i<U.sel.length-1?"":" disabled"}>↓</button></div>`).join("")}
+  <p class="note">Changing a name here also fixes it in past games. To swap in a different person, tap Back.</p>
+  <button class="main" data-a="start">Start game</button><button class="wide" data-a="noconfirm">Back</button>`;
+  return `<h2>New game</h2>
+  <label>Played before <select id="old"><option value="">Choose a player</option>${S.players.filter(p=>!U.sel.includes(p)).sort((a,b)=>a.localeCompare(b)).map(p=>opt(p)).join("")}</select></label>
+  <div class="row"><input id="np" placeholder="New player name"><button data-a="addp">Add player</button></div>
+  <p class="note">In this game (tap to remove):</p>
+  <div class="row">${U.sel.map((p,i)=>chip("pick",i,p+" ×",true)).join("")||"No one yet."}</div>
+  <label>Version <select id="ver">${S.versions.map(v=>opt(v.n,U.v)).join("")}</select></label>
+  <button class="main" data-a="check">Next: check player order</button>
+  <details ${openIf("lists")}><summary>Edit players and versions</summary>
+  <div class="row"><input id="nv" placeholder="Version name"><input id="nt" type="number" placeholder="Points"></div>
+  <label>Uses the event die <input id="nk" type="checkbox"></label><button data-a="addv">Add version</button>
+  <p class="note">Tap twice to remove. Past games are kept.</p>
+  <div class="row">${S.players.map((p,i)=>chip("delp",i,p+" ×")).join("")}</div>
+  <div class="row">${S.versions.map((v,i)=>chip("delv",i,v.n+" ×")).join("")}</div></details>`;
+}
+function endForm(g){
+  return `<h2>Final scores</h2>${g.players.map((p,i)=>`<label>${esc(p)}<input class="pt" data-i="${i}" type="number" inputmode="numeric" min="0" value="${g.pts[p]??""}"></label>`).join("")}
+  <label>Winner <select id="win">${g.players.map(p=>opt(p,g.w)).join("")}</select></label>
+  <label>Version <select id="ver">${[...new Set([g.v,...S.versions.map(v=>v.n)])].map(v=>opt(v,g.v)).join("")}</select></label>
+  <label>Winning score <input id="tgt" type="number" value="${g.t}"></label>
+  <label>Date <input id="date" type="date" value="${g.date}"></label>
+  <h3>Settlement pick order</h3>${pickFields(g)}
+  <button class="main" data-a="done">Save game</button><button class="wide" data-a="back">Back to rolls</button>`;
+}
+const seating=g=>{const s=Math.max(0,g.players.indexOf(g.rolls[0]?.p));return [...g.players.slice(s),...g.players.slice(0,s)]};
+const blocked=(g,p)=>g.rolls.reduce((a,r)=>a+(r.b?.[p]||0),0);
+const robLine=g=>{const R=g.robber;if(!R?.n)return "Robber: on the desert.";const who=Object.entries(R.who).map(([p,c])=>`${esc(p)} (${c})`).join(", ");return `Robber on <b>${R.n}</b>: blocking ${who||"no one"}.`};
+function robberPanel(g){
+  const R=U.rob;
+  return `<div class="panel"><h3>${R.seven?"7 rolled: move the robber":"Move the robber"}</h3><p class="note">Tap the number it’s on now.</p>
+  <div class="row">${NUMS.filter(s=>s!==7).map(s=>chip("rnum",s,s,R.n===s)).join("")}${chip("rnum",0,"Desert",R.n===0)}</div>
+  ${R.n?`<p class="note">Cards blocked per roll. Lower it for settlements on the other ${R.n} tile.</p>${g.players.map((p,i)=>`<div class="step"><span>${esc(p)}</span><button data-a="rless" data-v="${i}" aria-label="Block one fewer">−</button><b>${R.who[p]||0}</b><button data-a="rmore" data-v="${i}" aria-label="Block one more">+</button></div>`).join("")}`:""}
+  <button class="main" data-a="rsave"${R.n===null?" disabled":""}>Confirm robber</button>
+  <div class="row">${R.seven?`<button data-a="rcancel">Cancel the 7 (misclick)</button><button data-a="rkeep">Don’t move it</button>`:`<button data-a="rkeep">Cancel</button>`}</div></div>`;
+}
+function pickFields(g){
+  return g.players.map((_,i)=>`<label>Pick ${i+1}<select class="pk" data-i="${i}"><option value="">Not recorded</option>${g.players.map(p=>opt(p,g.picks?.[i])).join("")}</select></label>`).join("");
+}
+function settle(g){
+  const i=g.players[U.sp]?U.sp:0,p=g.players[i],l=luck(g,p);
+  return `<p class="note">Tap a player, then add one for each settlement on a dice roll (one more for a city).</p>
+  <div class="row">${g.players.map((n,k)=>chip("sp",k,n,k===i)).join("")}</div>
+  <table><tr><th>Dice roll</th><th>${esc(p)}’s settlements</th></tr>${NUMS.filter(s=>s!==7).map(s=>{const c=g.nums.filter(x=>x.p===p&&x.n===s).length;return `<tr${c?' class="has"':""}><td><span class="token n${s}">${s}</span></td><td><div class="step"><button data-a="minus" data-v="${i},${s}" aria-label="Remove a settlement on ${s}"${c?"":" disabled"}>−</button><b>${c}</b><button data-a="plus" data-v="${i},${s}" aria-label="Add a settlement on ${s}">+</button></div></td></tr>`}).join("")}</table>
+  <p class="note">Paid ${Math.max(0,l.hit-blocked(g,p))}, blocked ${blocked(g,p)}, expected ${l.exp.toFixed(1)}. Counting starts when you add a settlement.</p>`;
+}
+function play(){
+  const g=cur();if(!g)return setup();if(U.ending)return endForm(g);
+  const n=g.rolls.length,ships=g.rolls.filter(r=>r.e===EV[0]).length;
+  const attack=n&&g.rolls[n-1].e===EV[0]&&ships%7===0;
+  return `${hist(g.rolls)}<p class="note">${n?"Latest: "+g.rolls.slice(-4).reverse().map(r=>`${esc(r.p)} ${r.s}`).join(", "):"No rolls yet."}</p><div class="row"><span>${robLine(g)}</span><button data-a="rmove">Move robber</button></div><p class="now">Turn ${n+1}: <b>${esc(g.players[g.next])}</b> rolls</p>
+  <div class="row">${g.players.map((p,i)=>chip("roller",i,p,i===g.next)).join("")}</div>
+  ${g.ck?`<div class="row">${EV.map(e=>chip("ev",e,e,U.ev===e)).join("")}</div><p class="note">${attack?"<b>The barbarians attack now.</b>":`Barbarians: ${ships%7} of 7 steps.`} Tap the event die, then the total.</p>`:""}
+  ${U.rob?.id===g.id?robberPanel(g):""}<div class="pad"${U.rob?.id===g.id?" hidden":""}>${NUMS.map(s=>`<button class="hex n${s}" data-a="roll" data-v="${s}" aria-label="Roll ${s}">${s}<small>${s===7?"robber":"•".repeat(ways(s))}</small></button>`).join("")}</div>
+  <button class="wide" data-a="undo"${n?"":" disabled"}>Undo last roll</button>
+  <details ${openIf("picks")}><summary>Settlement pick order</summary><p class="note">Who chose their first settlement 1st, 2nd and so on.</p>${pickFields(g)}</details>
+  <details ${openIf("nums")}><summary>Settlement numbers and luck</summary>${settle(g)}</details>
+  <button class="main" data-a="end">End game</button>
+  <div class="row"><button data-a="later">Save for later</button><button data-a="fresh">${U.arm==="fresh"?"Tap again to discard":"New game"}</button></div>
+  <p class="note" id="awake"></p>`;
+}
+const HUES=["#2f80ed","#e4572e","#2e9e5b","#b05cc8","#c98a00","#0f9ea8"];
+function luckChart(g){
+  const n=g.rolls.length;
+  const lines=g.players.map((p,i)=>{
+    const own=g.nums.filter(x=>x.p===p);let v=0;
+    const pts=[0,...g.rolls.map((r,k)=>{own.forEach(o=>{if(k>=o.at)v+=(r.s===o.n)-ways(o.n)/36});return v})];
+    return{p,i,pts,has:own.length};
+  }).filter(l=>l.has);
+  if(!n||!lines.length)return `<p class="note">Record some rolls and add settlement numbers on the Play tab to see the chart.</p>`;
+  const shown=lines.filter(l=>!U.hide?.[l.p]);
+  const m=Math.max(1,...shown.flatMap(l=>l.pts.map(Math.abs)));
+  const px=k=>(34+k/n*300).toFixed(1),py=v=>(105-v/m*92).toFixed(1);
+  return `<p class="note">Tap a name to hide or show that line.</p><div class="row">${lines.map(l=>`<button data-a="line" data-v="${l.i}" style="border:3px solid ${HUES[l.i%6]};opacity:${U.hide?.[l.p]?0.4:1}">${esc(l.p)} ${l.pts[n]>0?"+":""}${l.pts[n].toFixed(1)}</button>`).join("")}</div>
+  <svg viewBox="0 0 340 225" width="100%" role="img" aria-label="Luck after each roll, by player" fill="currentColor" font-size="11">
+  <text x="30" y="17" text-anchor="end">+${m.toFixed(1)}</text><text x="30" y="109" text-anchor="end">0</text><text x="30" y="201" text-anchor="end">−${m.toFixed(1)}</text>
+  <text x="40" y="12">Lucky</text><text x="40" y="206">Unlucky</text>
+  <line x1="34" x2="334" y1="105" y2="105" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4"/>
+  ${shown.map(l=>`<polyline fill="none" stroke="${HUES[l.i%6]}" stroke-width="2.5" stroke-linejoin="round" points="${l.pts.map((v,k)=>`${px(k)},${py(v)}`).join(" ")}"/>`).join("")}
+  <text x="34" y="222">Start</text><text x="334" y="222" text-anchor="end">Roll ${n}</text></svg>`;
+}
+function progress(){
+  const g=cur();if(!g)return "<p>No game in progress. Start one on the Play tab.</p>";
+  const roll=r=>r.s+(r.e?` (${r.e})`:"");
+  return `<h2>${esc(g.v)}: ${g.rolls.length} turns so far</h2><p>Next to roll: <b>${esc(g.players[g.next])}</b></p>
+  <p>${robLine(g)}</p>
+  <label>Show luck chart <input type="checkbox" id="chart"${U.chart?" checked":""}></label>${U.chart?luckChart(g):""}
+  ${tbl(["Player","Rolls","7s","Paid","Blocked","Expected"],g.players.map(p=>{const r=g.rolls.filter(x=>x.p===p),l=luck(g,p);return [esc(p),r.length,r.filter(x=>x.s===7).length,l.hit-blocked(g,p)<0?0:l.hit-blocked(g,p),blocked(g,p),l.exp.toFixed(1)]}))}
+  <p class="note">Blocked cards don’t count against luck, which reflects only the dice.</p>
+  <h3>Each player’s rolls, in order</h3>${g.players.map(p=>`<p><b>${esc(p)}:</b> ${g.rolls.filter(x=>x.p===p).map(roll).join(", ")||"none yet"}</p>`).join("")}
+  <h3>Turn by turn, newest first</h3>${tbl(["Turn","Player","Roll"],g.rolls.map((r,i)=>[i+1,esc(r.p),roll(r)]).reverse())}`;
+}
+function log(){
+  const L=Object.values(G).sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id));
+  return (dl?`<div class="row"><button data-a="csv" data-v="games">Games spreadsheet</button><button data-a="csv" data-v="rolls">Rolls spreadsheet</button></div>`:"")+(L.map(g=>`<details ${openIf(g.id)}><summary>${g.date}, ${esc(g.v)}: ${g.done?esc(g.w)+" won":"unfinished"} (${g.rolls.length} turns)</summary>
+  <p>${g.players.map(p=>{const l=luck(g,p);return `${esc(p)}: ${g.pts[p]??"no"} points${l.exp||blocked(g,p)?`, numbers paid ${Math.max(0,l.hit-blocked(g,p))}, blocked ${blocked(g,p)} (expected ${l.exp.toFixed(1)})`:""}`}).join("<br>")}</p>
+  ${g.picks?.some(Boolean)?`<p>Settlement picks: ${g.picks.map((p,i)=>`${i+1}. ${esc(p||"?")}`).join(", ")}</p>`:""}${hist(g.rolls)}<p>${g.rolls.map((r,i)=>`${i+1}. ${esc(r.p)} rolled ${r.s}${r.e?` (${r.e})`:""}`).join("<br>")}</p>
+  <div class="row">${chip("edit",g.id,g.done?"Edit":"Resume")}${chip("del",g.id,U.arm==="del"+g.id?"Tap again to delete":"Delete")}</div></details>`).join("")||"<p>No games yet. Start one on the Play tab.</p>");
+}
+function stats(){
+  const all=Object.values(G).filter(g=>g.done),L=all.filter(g=>!U.f||g.v===U.f);
+  const names=[...new Set(L.flatMap(g=>g.players))];
+  const pc=(a,b)=>b?Math.round(a/b*100)+"%":"–";
+  const R=names.map(p=>{
+    const m=L.filter(g=>g.players.includes(p)),w=m.filter(g=>g.w===p).length;
+    const avg=f=>(m.reduce((a,g)=>a+f(g),0)/m.length).toFixed(1);
+    const net=m.reduce((a,g)=>{const l=luck(g,p);return a+l.hit-l.exp},0);
+    return [esc(p),m.length,w,pc(w,m.length),avg(g=>g.pts[p]),...(U.pct?[avg(g=>g.pts[p]/g.t*100)+"%"]:[]),m.reduce((a,g)=>a+g.rolls.filter(r=>r.p===p&&r.s===7).length,0),m.some(g=>g.nums.some(x=>x.p===p))?(net>0?"+":"")+net.toFixed(1):"–",m.reduce((a,g)=>a+blocked(g,p),0)];
+  }).sort((a,b)=>b[2]-a[2]);
+  const seats=[...Array(Math.max(0,...L.map(g=>g.players.length)))].map((_,i)=>{const m=L.filter(g=>g.players[i]);return [i+1,m.length,pc(m.filter(g=>g.w===seating(g)[i]).length,m.length)]});
+  const byPick=seats.map((_,i)=>{const m=L.filter(g=>g.picks?.[i]);return [i+1,m.length,pc(m.filter(g=>g.w===g.picks[i]).length,m.length)]});
+  const pairs=[];
+  names.forEach((a,i)=>names.slice(i+1).forEach(b=>{
+    const m=L.filter(g=>g.players.includes(a)&&g.players.includes(b));
+    const ahead=(x,y)=>m.filter(g=>g.w===x||(g.w!==y&&g.pts[x]>g.pts[y])).length;
+    if(m.length)pairs.push([`${esc(a)} vs ${esc(b)}`,`${ahead(a,b)}–${ahead(b,a)}`,m.length]);
+  }));
+  return `<label>Version <select id="flt"><option value="">All versions</option>${[...new Set(all.map(g=>g.v))].map(v=>opt(v,U.f)).join("")}</select></label>
+  <label>Show average % of winning score <input type="checkbox" id="pct"${U.pct?" checked":""}></label>
+  ${L.length?tbl(["Player","Games","Wins","Win %","Avg pts",...(U.pct?["Avg % of goal"]:[]),"7s rolled","Luck","Cards blocked"],R)+`<p class="note">Luck is dice payouts above or below expected, ignoring the robber.</p><h3>Win rate by turn order (seat 1 rolled first)</h3>${tbl(["Seat","Games","Win %"],seats)}<h3>Win rate by settlement pick order</h3>${tbl(["Pick","Games","Win %"],byPick)}<h3>Head-to-head (finished ahead)</h3>${tbl(["Players","Record","Games"],pairs)}`:"<p>No finished games to show yet.</p>"}`;
+}
+const str=x=>String(x??"").slice(0,40),num=x=>+x||0;
+function clean(g,map){
+  const nm=p=>Object.hasOwn(map,str(p))?map[str(p)]:str(p);
+  const obj=o=>Object.fromEntries(Object.entries(o||{}).map(([p,c])=>[nm(p),num(c)]));
+  const rob=R=>R?{n:num(R.n),who:obj(R.who)}:null;
+  return{id:/^g\d+$/.test(g.id)?g.id:"",v:str(g.v),ck:!!g.ck,t:num(g.t)||10,date:str(g.date).replace(/[^\d-]/g,""),players:g.players.map(nm),
+  rolls:g.rolls.map(r=>({p:nm(r.p),s:num(r.s),e:EV.includes(r.e)?r.e:"",...(r.b&&{b:obj(r.b)}),...(r.prev&&{prev:rob(r.prev)})})),
+  nums:g.nums.map(x=>({p:nm(x.p),n:num(x.n),at:num(x.at)})),pts:obj(g.pts),w:nm(g.w),next:num(g.next),picks:(g.picks||[]).map(p=>p?nm(p):""),robber:rob(g.robber),done:true};
+}
+const matches=()=>Object.values(G).filter(g=>g.done&&(!U.xf||g.date>=U.xf)&&(!U.xt||g.date<=U.xt)&&(!U.xp||g.players.includes(U.xp))).sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id));
+const picked=()=>matches().filter(g=>!U.skip?.[g.id]);
+function share(){
+  const L=matches(),n=picked().length,people=[...new Set(Object.values(G).flatMap(g=>g.players))].sort(),I=U.imp,have=[...S.players].sort();
+  return `<h2>Export games</h2>${db?"":'<p class="note">Games here are saved only in this browser. Export now and then to keep a copy.</p>'}
+  <label>From <input class="xf" id="xf" type="date" value="${U.xf||""}"></label>
+  <label>To <input class="xf" id="xt" type="date" value="${U.xt||""}"></label>
+  <label>Includes <select class="xf" id="xp"><option value="">Anyone</option>${people.map(p=>opt(p,U.xp)).join("")}</select></label>
+  <div class="row"><button data-a="xall">Select all</button><button data-a="xnone">Select none</button></div>
+  ${L.map(g=>`<label><span>${g.date}, ${esc(g.v)}: ${esc(g.w)} won<br><small>${g.players.map(esc).join(", ")}</small></span><input type="checkbox" class="xg" data-id="${g.id}"${U.skip?.[g.id]?"":" checked"}></label>`).join("")||"<p>No finished games match.</p>"}
+  <button class="main" data-a="xport"${n?"":" disabled"}>Export ${n} game${n===1?"":"s"}</button>
+  ${U.out?`<textarea readonly aria-label="Backup text">${esc(U.out)}</textarea><button data-a="copy">Copy text</button>`:""}
+  <h2>Import games</h2>
+  <label>Backup file <input id="file" type="file" accept=".json,.txt"></label>
+  <textarea id="paste" placeholder="Or paste backup text here"></textarea><button data-a="load">Read pasted text</button>
+  ${I?`<p><b>${I.games.length} new, ${I.skipped} already here or unreadable.</b> Match each name:</p>${I.names.map((p,i)=>{const hit=have.find(h=>h.toLowerCase()===p.toLowerCase());return `<label>${esc(p)}<select class="map" data-i="${i}">${hit?"":`<option value="${esc(p)}">Add as new</option>`}${have.map(h=>opt(h,hit)).join("")}</select></label>`}).join("")}<button class="main" data-a="merge"${I.games.length?"":" disabled"}>Add games</button><button class="wide" data-a="noimp">Cancel</button>`:""}`;
+}
+function readBackup(text){
+  try{
+    const d=JSON.parse(text);if(d.app!=="catan-roll-log")throw 0;
+    const games=d.games.map(g=>clean(g,{})).filter(g=>g.id&&!G[g.id]);
+    U.imp={games,versions:d.versions||[],skipped:d.games.length-games.length,names:[...new Set(games.flatMap(g=>g.players))]};
+    render();say("");
+  }catch(e){say("That isn’t a Catan backup.")}
+}
+function render(){
+  $$("nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===U.tab));
+  $("#app").innerHTML=ready?{play,progress,history:log,stats,share}[U.tab]():"";
+  note();
+}
+function exportCsv(kind){
+  const games=kind==="games";
+  const rows=[games?["game","date","version","finished","player","seat","points","goal","won","turns","pick","blocked"]:["game","date","version","turn","player","total","event_die"]];
+  Object.values(G).forEach(g=>games?seating(g).forEach((p,i)=>rows.push([g.id,g.date,g.v,g.done,p,i+1,g.pts[p],g.t,g.w===p,g.rolls.length,(g.picks?.indexOf(p)??-1)+1||"",blocked(g,p)])):g.rolls.forEach((r,i)=>rows.push([g.id,g.date,g.v,i+1,r.p,r.s,r.e])));
+  dl.save({filename:`catan-${kind}.csv`,data:rows.map(r=>r.map(c=>`"${String(c??"").replace(/"/g,'""')}"`).join(",")).join("\n")}).catch(()=>say("Export didn’t finish."));
+}
+const known=n=>S.players.includes(n)||Object.values(G).some(g=>g.players.includes(n));
+function rename(o,n){
+  const sw=x=>x===o?n:x;
+  S.players=S.players.map(sw);U.sel=U.sel.map(sw);save("settings");
+  Object.values(G).filter(g=>g.players.includes(o)).forEach(g=>{
+    g.players=g.players.map(sw);g.w=sw(g.w);g.picks=g.picks?.map(sw)??[];
+    [...g.rolls,...g.nums].forEach(x=>x.p=sw(x.p));
+    [g.pts,g.robber?.who,...g.rolls.flatMap(r=>[r.b,r.prev?.who])].forEach(m=>{if(m&&o in m){m[n]=m[o];delete m[o]}});
+    save(g.id);
+  });
+}
+const swap=i=>{[U.sel[i],U.sel[i+1]]=[U.sel[i+1],U.sel[i]]};
+const arm=k=>{if(U.arm===k){U.arm=null;return true}U.arm=k;return false};
+const A={
+  tab:v=>{U.tab=v},
+  pick:v=>{U.sel.splice(v,1)},
+  addp:()=>{const n=$("#np").value.trim();if(!n||U.sel.includes(n))return say("Enter a new name.");if(!S.players.includes(n)){S.players.push(n);save("settings")}U.sel.push(n)},
+  check:()=>{if(U.sel.length<2)return say("Pick at least two players.");U.confirm=true},
+  noconfirm:()=>{U.confirm=false},
+  up:v=>{swap(v-1)},
+  down:v=>{swap(+v)},
+  addv:()=>{const n=$("#nv").value.trim(),t=+$("#nt").value;if(!n||!t||S.versions.some(v=>v.n===n))return say("Enter a new version name and its winning points.");S.versions.push({n,t,ck:$("#nk").checked});U.v=n;save("settings")},
+  delp:v=>{if(arm("delp"+v)){U.sel=U.sel.filter(x=>x!==S.players[v]);S.players.splice(v,1);save("settings")}},
+  delv:v=>{if(arm("delv"+v)&&S.versions.length>1){S.versions.splice(v,1);U.v=S.versions[0].n;save("settings")}},
+  start:()=>{
+    if(U.sel.length<2)return say("Pick at least two players.");
+    const v=S.versions.find(v=>v.n===U.v)||S.versions[0],id="g"+Date.now();
+    G[id]={id,v:v.n,ck:v.ck,t:v.t,date:new Date().toLocaleDateString("en-CA"),players:[...U.sel],rolls:[],nums:[],pts:{},next:0,w:null,done:false};
+    S.cur=id;U.ev=null;U.ending=false;U.confirm=false;save(id);save("settings");wake();
+  },
+  roller:(v,g)=>{g.next=+v;save(g.id)},
+  ev:v=>{U.ev=v},
+  roll:(v,g)=>{
+    if(g.ck&&!U.ev)return say("Tap the event die first.");
+    g.rolls.push({p:g.players[g.next],s:+v,e:g.ck?U.ev:""});if(g.robber?.n===+v)g.rolls.at(-1).b={...g.robber.who};if(+v===7)U.rob={id:g.id,seven:true,n:null,who:{}};g.next=(g.next+1)%g.players.length;U.ev=null;save(g.id);navigator.vibrate?.(30);
+  },
+  undo:(v,g)=>{const r=g.rolls.pop();if(!r)return;g.next=g.players.indexOf(r.p);if(r.prev)g.robber=r.prev;U.rob=null;g.nums.forEach(x=>x.at=Math.min(x.at,g.rolls.length));save(g.id)},
+  line:(v,g)=>{const p=g.players[v];(U.hide??={})[p]=!U.hide[p]},
+  sp:v=>{U.sp=+v},
+  xall:()=>{U.skip={};U.out=""},
+  xnone:()=>{U.skip=Object.fromEntries(matches().map(g=>[g.id,true]));U.out=""},
+  xport:()=>{
+    const games=picked(),used=new Set(games.map(g=>g.v));
+    const data=JSON.stringify({app:"catan-roll-log",v:1,versions:S.versions.filter(v=>used.has(v.n)),games});
+    if(!dl){U.out=data;return}
+    dl.save({filename:"catan-backup.json",data}).catch(()=>{U.out=data;render();say("No file was saved. You can copy the text instead.")});return false;
+  },
+  copy:()=>{const no=()=>say("Press and hold the text, then Select all and Copy.");navigator.clipboard?navigator.clipboard.writeText(U.out).then(()=>say("Copied."),no):no();return false},
+  load:()=>{readBackup($("#paste").value);return false},
+  noimp:()=>{U.imp=null},
+  merge:()=>{
+    const I=U.imp,map={};$$(".map").forEach(s=>map[I.names[s.dataset.i]]=s.value);
+    const games=I.games.map(g=>clean(g,map));
+    if(games.some(g=>new Set(g.players).size<g.players.length))return say("Two people in one game can’t be matched to the same name.");
+    games.forEach(g=>{G[g.id]=g;g.players.forEach(p=>{if(!S.players.includes(p))S.players.push(p)});save(g.id)});
+    I.versions.forEach(v=>{const n=str(v.n);if(n&&!S.versions.some(x=>x.n===n))S.versions.push({n,t:num(v.t)||10,ck:!!v.ck})});
+    save("settings");U.imp=null;U.tab="history";
+  },
+  rmove:(v,g)=>{U.rob={id:g.id,seven:false,n:null,who:{}}},
+  rnum:(v,g)=>{const n=+v;U.rob.n=n;U.rob.who=Object.fromEntries(g.players.map(p=>[p,n?g.nums.filter(x=>x.p===p&&x.n===n).length:0]))},
+  rless:(v,g)=>{const p=g.players[v];U.rob.who[p]=Math.max(0,(U.rob.who[p]||0)-1)},
+  rmore:(v,g)=>{const p=g.players[v];U.rob.who[p]=(U.rob.who[p]||0)+1},
+  rsave:(v,g)=>{const R=U.rob;if(R.seven)g.rolls.at(-1).prev=g.robber||{n:0,who:{}};g.robber={n:R.n,who:Object.fromEntries(Object.entries(R.who).filter(([,c])=>c))};U.rob=null;save(g.id)},
+  rcancel:(v,g)=>{A.undo(v,g)},
+  rkeep:()=>{U.rob=null},
+  plus:(v,g)=>{const [i,n]=v.split(",");g.nums.push({p:g.players[i],n:+n,at:g.rolls.length});save(g.id)},
+  minus:(v,g)=>{const [i,n]=v.split(","),k=g.nums.map(x=>x.p===g.players[i]&&x.n===+n).lastIndexOf(true);if(k<0)return false;g.nums.splice(k,1);save(g.id)},
+  end:(v,g)=>{U.ending=true;U.manual=!!g.w},
+  back:()=>{U.ending=false},
+  done:(v,g)=>{
+    const I=$$(".pt");if(I.some(i=>i.value===""))return say("Enter every player’s score.");
+    I.forEach(i=>g.pts[g.players[i.dataset.i]]=+i.value);
+    const n=$("#ver").value,x=S.versions.find(v=>v.n===n);
+    Object.assign(g,{w:$("#win").value,v:n,ck:x?x.ck:g.ck,t:+$("#tgt").value||g.t,date:$("#date").value||g.date,done:true});
+    S.cur=null;U.sel=[];U.ending=false;U.tab="history";save(g.id);save("settings");
+  },
+  later:()=>{S.cur=null;U.sel=[];save("settings")},
+  fresh:(v,g)=>{
+    if(g.w){g.done=true;save(g.id)}
+    else{if(!arm("fresh"))return;delete G[g.id];save(g.id)}
+    S.cur=null;U.sel=[];save("settings");
+  },
+  edit:v=>{const g=G[v];U.ending=g.done;U.manual=!!g.w;g.done=false;S.cur=v;U.tab="play";save(v);save("settings");wake()},
+  del:v=>{if(arm("del"+v)){delete G[v];if(S.cur===v)S.cur=null;save(v);save("settings")}},
+  csv:v=>{exportCsv(v);return false}
+};
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-a]");if(!b||!ready)return;
+  const a=b.dataset.a,v=b.dataset.v;say("");
+  if(U.arm!==a&&U.arm!==a+v)U.arm=null;
+  if(A[a](v,cur())!==false)render();
+});
+document.addEventListener("change",e=>{
+  const t=e.target,g=cur();
+  if(t.id==="win")U.manual=true;
+  else if(t.id==="ver"){if(U.ending)$("#tgt").value=S.versions.find(v=>v.n===t.value)?.t??g.t;else U.v=t.value}
+  else if(t.id==="flt"){U.f=t.value;render()}
+  else if(t.matches(".xf")){U[t.id]=t.value;U.out="";render()}
+  else if(t.matches(".xg")){(U.skip??={})[t.dataset.id]=!t.checked;U.out="";render()}
+  else if(t.id==="file"){t.files[0]?.text().then(readBackup)}
+  else if(t.id==="chart"){U.chart=t.checked;render()}
+  else if(t.id==="pct"){U.pct=t.checked;render()}
+  else if(t.matches(".pk")){
+    const i=+t.dataset.i;
+    g.picks=g.players.map((_,k)=>k===i?t.value:t.value&&g.picks?.[k]===t.value?"":g.picks?.[k]||"");
+    $$(".pk").forEach((s,k)=>s.value=g.picks[k]);save(g.id);
+  }
+  else if(t.id==="old"&&t.value){U.sel.push(t.value);render()}
+  else if(t.matches(".nm")){
+    const o=U.sel[t.dataset.i],n=t.value.trim();
+    if(n&&n!==o&&!known(n))rename(o,n);else{if(n&&n!==o)say("That name is already used.");t.value=o}
+  }
+});
+document.addEventListener("input",e=>{
+  if(!e.target.matches(".pt")||U.manual)return;
+  let best=-1;$$(".pt").forEach(i=>{if(i.value!==""&&+i.value>best){best=+i.value;$("#win").value=cur().players[i.dataset.i]}});
+});
+document.addEventListener("toggle",e=>{if(e.target.id)U.open[e.target.id]=e.target.open},true);
+document.addEventListener("visibilitychange",wake);
+(async()=>{
+  say("Loading your games…");
+  const slow=setTimeout(()=>say("Still connecting. Check your signal."),10000);
+  try{
+    if(window.claude?.use){db=await window.claude.use("db");dl=await window.claude.use("downloads")}
+    else dl={save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data]));a.download=filename;a.click()}};
+    let docs=[];
+    if(db){const own=await window.claude.use("user").then(u=>u?.isOwner()).catch(()=>false);try{docs=(await db.collection("catan").get()).docs}catch(e){if(own)throw e}if(!own&&!docs.length)db=null}
+    if(db){
+      docs.forEach(d=>{const x=JSON.parse(JSON.stringify(d.data()));if(x.id)G[x.id]=x;else S=x});
+    }else{
+      try{const x=JSON.parse(localStorage.getItem("catan"));if(x){S=x.S;G=x.G}}catch(e){}
+    }
+    ready=true;say("");render();wake();
+  }catch(e){say("Couldn’t load your games. Close the app and open it again.")}
+  clearTimeout(slow);
+})();
+</script>
